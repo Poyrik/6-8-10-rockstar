@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>6-8-10 rockstar</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #111;
+      color: #eee;
+      line-height: 1.5;
+      max-width: 960px;
+      margin-inline: auto;
+    }
+    header {
+      border-bottom: 1px solid #333;
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    h1 { margin: 0 0 4px 0; font-size: 1.5rem; }
+    .desc { margin: 0; color: #bbb; font-size: 0.95rem; }
+    .controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    input[type="text"], input[type="password"] {
+      flex: 1;
+      min-width: 220px;
+      padding: 8px 10px;
+      background: #1c1c1c;
+      color: #eee;
+      border: 1px solid #333;
+      font-size: 0.95rem;
+    }
+    button {
+      padding: 8px 14px;
+      background: #222;
+      color: #eee;
+      border: 1px solid #444;
+      cursor: pointer;
+      font-size: 0.95rem;
+    }
+    button:hover { background: #2e2e2e; }
+    details {
+      margin-bottom: 16px;
+      font-size: 0.9rem;
+      color: #aaa;
+    }
+    details summary { cursor: pointer; margin-bottom: 8px; }
+    .breadcrumbs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+      font-size: 0.9rem;
+    }
+    .breadcrumbs button {
+      padding: 4px 8px;
+      font-size: 0.85rem;
+    }
+    .player-wrap {
+      margin-bottom: 20px;
+      display: none;
+    }
+    .player-wrap.active { display: block; }
+    .now-playing {
+      margin: 0 0 8px 0;
+      font-weight: 600;
+      word-break: break-word;
+    }
+    .video-box {
+      position: relative;
+      width: 100%;
+      padding-top: 56.25%;
+      background: #000;
+      border: 1px solid #333;
+    }
+    .video-box iframe {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+    .list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      border: 1px solid #333;
+    }
+    .list li {
+      border-bottom: 1px solid #222;
+    }
+    .list li:last-child { border-bottom: 0; }
+    .list button {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .list button:hover { background: #1c1c1c; }
+    .list button.selected { background: #262626; font-weight: 600; }
+    .tag { color: #888; font-family: monospace; margin-right: 8px; }
+    .meta { color: #888; font-size: 0.85rem; white-space: nowrap; }
+    .status { color: #aaa; font-size: 0.9rem; margin: 12px 0; }
+    .error { color: #f66; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>6-8-10 rockstar</h1>
+    <p class="desc">Egitim ucretsiz olmali🛠️🇷🇺🏴‍☠️</p>
+  </header>
+
+  <div class="controls">
+    <input type="text" id="driveUrl" placeholder="Paste Google Drive folder or video link...">
+    <button id="loadBtn">Load</button>
+  </div>
+
+  <details>
+    <summary>Google Drive API Key (optional, needed to list subfolders &amp; file names)</summary>
+    <div class="controls">
+      <input type="password" id="apiKeyInput" placeholder="Google Drive API v3 Key">
+      <button id="saveKeyBtn">Save Key Locally</button>
+    </div>
+  </details>
+
+  <div id="playerWrap" class="player-wrap">
+    <p id="nowPlaying" class="now-playing"></p>
+    <div class="video-box">
+      <iframe id="playerFrame" allow="autoplay; fullscreen" allowfullscreen></iframe>
+    </div>
+  </div>
+
+  <div id="breadcrumbs" class="breadcrumbs"></div>
+  <div id="status" class="status"></div>
+  <ul id="itemList" class="list"></ul>
+
+  <script>
+    const CONFIG = {
+      defaultFolderUrl: "",
+      apiKey: ""
+    };
+
+    const driveUrlInput = document.getElementById("driveUrl");
+    const loadBtn = document.getElementById("loadBtn");
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    const saveKeyBtn = document.getElementById("saveKeyBtn");
+    const playerWrap = document.getElementById("playerWrap");
+    const nowPlaying = document.getElementById("nowPlaying");
+    const playerFrame = document.getElementById("playerFrame");
+    const breadcrumbsEl = document.getElementById("breadcrumbs");
+    const statusEl = document.getElementById("status");
+    const itemListEl = document.getElementById("itemList");
+
+    let folderStack = [];
+    let selectedFileId = null;
+
+    function getApiKey() {
+      return apiKeyInput.value.trim() || localStorage.getItem("gdrive_api_key") || CONFIG.apiKey;
+    }
+
+    function parseDriveLink(input) {
+      const text = (input || "").trim();
+      if (!text) return null;
+      const folderMatch = text.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+      if (folderMatch) return { type: "folder", id: folderMatch[1] };
+      const fileMatch = text.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      if (fileMatch) return { type: "file", id: fileMatch[1] };
+      const idParamMatch = text.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+      if (idParamMatch) return { type: "folder", id: idParamMatch[1] };
+      if (/^[a-zA-Z0-9_-]{15,}$/.test(text)) return { type: "folder", id: text };
+      return null;
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return "";
+      const n = Number(bytes);
+      if (isNaN(n)) return "";
+      if (n < 1024 * 1024) return Math.round(n / 1024) + " KB";
+      if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+      return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+    }
+
+    function isVideoFile(file) {
+      if (file.mimeType && file.mimeType.startsWith("video/")) return true;
+      return /\.(mp4|mkv|webm|mov|avi|m4v|flv|wmv)$/i.test(file.name || "");
+    }
+
+    function playVideo(fileId, fileName) {
+      selectedFileId = fileId;
+      nowPlaying.textContent = fileName || "Video";
+      playerFrame.src = `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
+      playerWrap.classList.add("active");
+      document.querySelectorAll("#itemList button").forEach(btn => {
+        btn.classList.toggle("selected", btn.dataset.id === fileId);
+      });
+    }
+
+    function renderBreadcrumbs() {
+      breadcrumbsEl.innerHTML = "";
+      folderStack.forEach((folder, idx) => {
+        const btn = document.createElement("button");
+        btn.textContent = folder.name;
+        btn.onclick = () => {
+          folderStack = folderStack.slice(0, idx + 1);
+          loadFolder(folder.id);
+        };
+        breadcrumbsEl.appendChild(btn);
+      });
+    }
+
+    async function loadFolder(folderId) {
+      const apiKey = getApiKey();
+      itemListEl.innerHTML = "";
+      statusEl.className = "status";
+
+      if (!apiKey) {
+        statusEl.textContent = "No API key set. Showing embedded Drive folder view (add a read-only Google Drive API v3 key above to list subfolders and stream videos directly in the player).";
+        playerWrap.classList.add("active");
+        nowPlaying.textContent = "Embedded Folder";
+        playerFrame.src = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
+        return;
+      }
+
+      statusEl.textContent = "Loading...";
+      renderBreadcrumbs();
+
+      try {
+        const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
+        const fields = encodeURIComponent("files(id,name,mimeType,size)");
+        const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&orderBy=folder,name&pageSize=1000&key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url);
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data.error?.message || "Failed to load folder");
+        }
+
+        const files = data.files || [];
+        const folders = files.filter(f => f.mimeType === "application/vnd.google-apps.folder");
+        const videos = files.filter(f => f.mimeType !== "application/vnd.google-apps.folder" && isVideoFile(f));
+
+        statusEl.textContent = `${folders.length} folder(s), ${videos.length} video(s)`;
+
+        folders.forEach(folder => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.innerHTML = `<span><span class="tag">[DIR]</span>${escapeHtml(folder.name)}</span><span class="meta">Folder</span>`;
+          btn.onclick = () => {
+            folderStack.push({ id: folder.id, name: folder.name });
+            loadFolder(folder.id);
+          };
+          li.appendChild(btn);
+          itemListEl.appendChild(li);
+        });
+
+        videos.forEach(video => {
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.dataset.id = video.id;
+          if (video.id === selectedFileId) btn.classList.add("selected");
+          btn.innerHTML = `<span><span class="tag">[VID]</span>${escapeHtml(video.name)}</span><span class="meta">${formatBytes(video.size)}</span>`;
+          btn.onclick = () => playVideo(video.id, video.name);
+          li.appendChild(btn);
+          itemListEl.appendChild(li);
+        });
+      } catch (err) {
+        statusEl.className = "status error";
+        statusEl.textContent = "Error: " + err.message;
+      }
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement("div");
+      div.textContent = str;
+      return div.innerHTML;
+    }
+
+    function handleLoad() {
+      const parsed = parseDriveLink(driveUrlInput.value);
+      if (!parsed) {
+        statusEl.className = "status error";
+        statusEl.textContent = "Invalid Google Drive link or ID.";
+        return;
+      }
+      if (parsed.type === "file") {
+        folderStack = [];
+        breadcrumbsEl.innerHTML = "";
+        itemListEl.innerHTML = "";
+        statusEl.textContent = "";
+        playVideo(parsed.id, "Google Drive Video");
+      } else {
+        folderStack = [{ id: parsed.id, name: "Root" }];
+        loadFolder(parsed.id);
+      }
+    }
+
+    loadBtn.onclick = handleLoad;
+    driveUrlInput.addEventListener("keydown", e => {
+      if (e.key === "Enter") handleLoad();
+    });
+
+    saveKeyBtn.onclick = () => {
+      const val = apiKeyInput.value.trim();
+      if (val) localStorage.setItem("gdrive_api_key", val);
+      else localStorage.removeItem("gdrive_api_key");
+      if (folderStack.length > 0) loadFolder(folderStack[folderStack.length - 1].id);
+    };
+
+    const savedKey = localStorage.getItem("gdrive_api_key");
+    if (savedKey) apiKeyInput.value = savedKey;
+
+    if (CONFIG.defaultFolderUrl) {
+      driveUrlInput.value = CONFIG.defaultFolderUrl;
+      handleLoad();
+    }
+  </script>
+</body>
+</html>
